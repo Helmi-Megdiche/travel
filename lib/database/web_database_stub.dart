@@ -4,6 +4,8 @@ import '../models/place.dart';
 import '../models/journal_entry.dart';
 import '../models/day_plan.dart';
 import '../models/itinerary_item.dart';
+import '../models/favorite_place.dart';
+import '../models/stop_photo.dart';
 
 class WebDatabase implements IDatabase {
   WebDatabase._();
@@ -65,5 +67,35 @@ class WebDatabase implements IDatabase {
 
   @override
   Future<int> deleteItineraryItemsByDayPlanId(int dayPlanId) async => throw UnsupportedError('WebDatabase not available on this platform');
+
+  @override
+  Future<List<FavoritePlace>> getAllFavoritePlaces() async => throw UnsupportedError('WebDatabase not available on this platform');
+
+  @override
+  Future<int> insertFavoritePlace(FavoritePlace favorite) async => throw UnsupportedError('WebDatabase not available on this platform');
+
+  @override
+  Future<int> deleteFavoritePlace(int id) async => throw UnsupportedError('WebDatabase not available on this platform');
+
+  @override
+  Future<FavoritePlace?> getFavoritePlaceById(int id) async => throw UnsupportedError('WebDatabase not available on this platform');
+
+  @override
+  Future<FavoritePlace?> getFavoritePlaceByLocation(double latitude, double longitude) async => throw UnsupportedError('WebDatabase not available on this platform');
+
+  @override
+  Future<List<StopPhoto>> getStopPhotosByItineraryItemId(int itineraryItemId) async => throw UnsupportedError('WebDatabase not available on this platform');
+
+  @override
+  Future<int> insertStopPhoto(StopPhoto photo) async => throw UnsupportedError('WebDatabase not available on this platform');
+
+  @override
+  Future<int> deleteStopPhoto(int id) async => throw UnsupportedError('WebDatabase not available on this platform');
+
+  @override
+  Future<int> deleteStopPhotosByItineraryItemId(int itineraryItemId) async => throw UnsupportedError('WebDatabase not available on this platform');
+
+  @override
+  Future<StopPhoto?> getStopPhotoById(int id) async => throw UnsupportedError('WebDatabase not available on this platform');
 }
 

@@ -3,6 +3,8 @@ import '../models/place.dart';
 import '../models/journal_entry.dart';
 import '../models/day_plan.dart';
 import '../models/itinerary_item.dart';
+import '../models/favorite_place.dart';
+import '../models/stop_photo.dart';
 import 'app_database.dart';
 
 // Adapter for SQLite database (only used on non-web platforms)
@@ -135,6 +137,86 @@ class SQLiteDatabaseAdapter implements IDatabase {
   Future<int> deleteItineraryItemsByDayPlanId(int dayPlanId) async {
     final db = await _db.database;
     return await db.delete('itinerary_items', where: 'dayPlanId = ?', whereArgs: [dayPlanId]);
+  }
+
+  // Favorite Places operations
+  @override
+  Future<List<FavoritePlace>> getAllFavoritePlaces() async {
+    final db = await _db.database;
+    final maps = await db.query('favorite_places', orderBy: 'createdAt DESC');
+    return maps.map((map) => FavoritePlace.fromMap(map)).toList();
+  }
+
+  @override
+  Future<int> insertFavoritePlace(FavoritePlace favorite) async {
+    final db = await _db.database;
+    return await db.insert('favorite_places', favorite.toMap());
+  }
+
+  @override
+  Future<int> deleteFavoritePlace(int id) async {
+    final db = await _db.database;
+    return await db.delete('favorite_places', where: 'id = ?', whereArgs: [id]);
+  }
+
+  @override
+  Future<FavoritePlace?> getFavoritePlaceById(int id) async {
+    final db = await _db.database;
+    final maps = await db.query('favorite_places', where: 'id = ?', whereArgs: [id]);
+    if (maps.isEmpty) return null;
+    return FavoritePlace.fromMap(maps.first);
+  }
+
+  @override
+  Future<FavoritePlace?> getFavoritePlaceByLocation(double latitude, double longitude) async {
+    final db = await _db.database;
+    // Find favorite within 50 meters (approximate)
+    final maps = await db.query(
+      'favorite_places',
+      where: 'ABS(latitude - ?) < 0.0005 AND ABS(longitude - ?) < 0.0005',
+      whereArgs: [latitude, longitude],
+    );
+    if (maps.isEmpty) return null;
+    return FavoritePlace.fromMap(maps.first);
+  }
+
+  // Stop Photos operations
+  @override
+  Future<List<StopPhoto>> getStopPhotosByItineraryItemId(int itineraryItemId) async {
+    final db = await _db.database;
+    final maps = await db.query(
+      'stop_photos',
+      where: 'itineraryItemId = ?',
+      whereArgs: [itineraryItemId],
+      orderBy: 'createdAt DESC',
+    );
+    return maps.map((map) => StopPhoto.fromMap(map)).toList();
+  }
+
+  @override
+  Future<int> insertStopPhoto(StopPhoto photo) async {
+    final db = await _db.database;
+    return await db.insert('stop_photos', photo.toMap());
+  }
+
+  @override
+  Future<int> deleteStopPhoto(int id) async {
+    final db = await _db.database;
+    return await db.delete('stop_photos', where: 'id = ?', whereArgs: [id]);
+  }
+
+  @override
+  Future<int> deleteStopPhotosByItineraryItemId(int itineraryItemId) async {
+    final db = await _db.database;
+    return await db.delete('stop_photos', where: 'itineraryItemId = ?', whereArgs: [itineraryItemId]);
+  }
+
+  @override
+  Future<StopPhoto?> getStopPhotoById(int id) async {
+    final db = await _db.database;
+    final maps = await db.query('stop_photos', where: 'id = ?', whereArgs: [id]);
+    if (maps.isEmpty) return null;
+    return StopPhoto.fromMap(maps.first);
   }
 }
 

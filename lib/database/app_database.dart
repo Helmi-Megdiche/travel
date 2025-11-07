@@ -19,7 +19,7 @@ class AppDatabase {
 
     return await openDatabase(
       path,
-      version: 2, // Increment version for new tables
+      version: 4, // Increment version for stop_photos table
       onCreate: _createDB,
       onUpgrade: _onUpgrade,
     );
@@ -47,6 +47,34 @@ class AppDatabase {
           note TEXT,
           category TEXT,
           FOREIGN KEY (dayPlanId) REFERENCES day_plans(id) ON DELETE CASCADE
+        )
+      ''');
+    }
+    if (oldVersion < 3) {
+      // Add favorite_places table
+      await db.execute('''
+        CREATE TABLE favorite_places (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          latitude REAL NOT NULL,
+          longitude REAL NOT NULL,
+          category TEXT,
+          note TEXT,
+          address TEXT,
+          createdAt TEXT NOT NULL
+        )
+      ''');
+    }
+    if (oldVersion < 4) {
+      // Add stop_photos table
+      await db.execute('''
+        CREATE TABLE stop_photos (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          itineraryItemId INTEGER NOT NULL,
+          photoPath TEXT NOT NULL,
+          createdAt TEXT NOT NULL,
+          caption TEXT,
+          FOREIGN KEY (itineraryItemId) REFERENCES itinerary_items(id) ON DELETE CASCADE
         )
       ''');
     }
@@ -98,6 +126,32 @@ class AppDatabase {
         note TEXT,
         category TEXT,
         FOREIGN KEY (dayPlanId) REFERENCES day_plans(id) ON DELETE CASCADE
+      )
+    ''');
+
+    // Create favorite_places table
+    await db.execute('''
+      CREATE TABLE favorite_places (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        latitude REAL NOT NULL,
+        longitude REAL NOT NULL,
+        category TEXT,
+        note TEXT,
+        address TEXT,
+        createdAt TEXT NOT NULL
+      )
+    ''');
+
+    // Create stop_photos table
+    await db.execute('''
+      CREATE TABLE stop_photos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        itineraryItemId INTEGER NOT NULL,
+        photoPath TEXT NOT NULL,
+        createdAt TEXT NOT NULL,
+        caption TEXT,
+        FOREIGN KEY (itineraryItemId) REFERENCES itinerary_items(id) ON DELETE CASCADE
       )
     ''');
   }

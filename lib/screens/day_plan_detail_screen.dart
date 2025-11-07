@@ -1,13 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:image_picker/image_picker.dart';
 import '../models/day_plan.dart';
 import '../models/itinerary_item.dart';
+import '../models/stop_photo.dart';
 import '../services/day_plan_service.dart';
-import '../services/routing_service.dart';
+import '../services/routing_service.dart' show RoutingService, RouteInfo;
 import '../services/place_search_service.dart';
+import '../services/favorite_place_service.dart';
+import '../services/stop_photo_service.dart';
+import '../utils/file_helper.dart';
 import 'add_day_plan_screen.dart';
+import 'stop_photos_gallery_screen.dart';
 
 class DayPlanDetailScreen extends StatefulWidget {
   final int dayPlanId;
@@ -20,15 +27,19 @@ class DayPlanDetailScreen extends StatefulWidget {
 
 class _DayPlanDetailScreenState extends State<DayPlanDetailScreen> {
   final DayPlanService _dayPlanService = DayPlanService();
+  final FavoritePlaceService _favoriteService = FavoritePlaceService();
+  final StopPhotoService _photoService = StopPhotoService();
+  final ImagePicker _imagePicker = ImagePicker();
   final MapController _mapController = MapController();
+
   DayPlan? _dayPlan;
   List<ItineraryItem> _itineraryItems = [];
-  List<List<LatLng>> _routes = [];
+  List<List<LatLng>> _routes = []; // For backward compatibility
+  List<RouteInfo> _routesInfo = []; // Route info with duration and distance
   LatLng? _currentLocation;
   int? _nextStopIndex; // Index of the next stop based on current time
   bool _isLoading = true;
   bool _isLoadingRoutes = false;
-  bool _isLoadingLocation = false;
   bool _showListView = false;
 
   @override
@@ -39,16 +50,9 @@ class _DayPlanDetailScreenState extends State<DayPlanDetailScreen> {
   }
 
   Future<void> _getCurrentLocation() async {
-    setState(() {
-      _isLoadingLocation = true;
-    });
-
     try {
       bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
-        setState(() {
-          _isLoadingLocation = false;
-        });
         return;
       }
 
@@ -56,27 +60,22 @@ class _DayPlanDetailScreenState extends State<DayPlanDetailScreen> {
       if (permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
         if (permission == LocationPermission.denied) {
-          setState(() {
-            _isLoadingLocation = false;
-          });
           return;
         }
       }
 
       if (permission == LocationPermission.deniedForever) {
-        setState(() {
-          _isLoadingLocation = false;
-        });
         return;
       }
 
       Position position = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+        ),
       );
 
       setState(() {
         _currentLocation = LatLng(position.latitude, position.longitude);
-        _isLoadingLocation = false;
       });
 
       // Reload routes to include route from current location
@@ -84,9 +83,7 @@ class _DayPlanDetailScreenState extends State<DayPlanDetailScreen> {
         _loadRoutes();
       }
     } catch (e) {
-      setState(() {
-        _isLoadingLocation = false;
-      });
+      // Location error - silently fail
     }
   }
 
@@ -158,27 +155,33 @@ class _DayPlanDetailScreenState extends State<DayPlanDetailScreen> {
     });
 
     final routes = <List<LatLng>>[];
+    final routesInfo = <RouteInfo>[];
 
     // If we have current location, add route from current location to first stop
     if (_currentLocation != null && _itineraryItems.isNotEmpty) {
-      final routeToFirst = await RoutingService.getRoute(
+      final routeToFirst = await RoutingService.getRouteInfo(
         _currentLocation!,
         LatLng(_itineraryItems.first.latitude, _itineraryItems.first.longitude),
       );
-      if (routeToFirst != null && routeToFirst.isNotEmpty) {
-        routes.add(routeToFirst);
+      if (routeToFirst != null && routeToFirst.points.isNotEmpty) {
+        routes.add(routeToFirst.points);
+        routesInfo.add(routeToFirst);
       }
     }
 
     // Add routes between consecutive stops (already sorted by time)
     if (_itineraryItems.length >= 2) {
       final stops = _itineraryItems.map((item) => LatLng(item.latitude, item.longitude)).toList();
-      final stopRoutes = await RoutingService.getRoutesForStops(stops);
-      routes.addAll(stopRoutes);
+      final stopRoutesInfo = await RoutingService.getRoutesInfoForStops(stops);
+      for (final routeInfo in stopRoutesInfo) {
+        routes.add(routeInfo.points);
+        routesInfo.add(routeInfo);
+      }
     }
     
     setState(() {
       _routes = routes;
+      _routesInfo = routesInfo;
       _isLoadingRoutes = false;
     });
 
@@ -328,6 +331,38 @@ class _DayPlanDetailScreenState extends State<DayPlanDetailScreen> {
                           ),
                         ],
                       ),
+                    ),
+                    FutureBuilder<bool>(
+                      future: _favoriteService.isPlaceFavorited(item.latitude, item.longitude),
+                      builder: (context, snapshot) {
+                        final isFavorited = snapshot.data ?? false;
+                        return IconButton(
+                          icon: Icon(
+                            isFavorited ? Icons.favorite : Icons.favorite_border,
+                            color: isFavorited ? Colors.red : Colors.grey,
+                          ),
+                          onPressed: () async {
+                            final favorited = await _favoriteService.toggleFavorite(
+                              name: item.name,
+                              latitude: item.latitude,
+                              longitude: item.longitude,
+                              category: item.category,
+                              note: item.note,
+                            );
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(favorited 
+                                    ? 'Ajouté aux favoris' 
+                                    : 'Retiré des favoris'),
+                                  duration: const Duration(seconds: 2),
+                                ),
+                              );
+                              setState(() {}); // Refresh the icon
+                            }
+                          },
+                        );
+                      },
                     ),
                     IconButton(
                       icon: const Icon(Icons.edit),
@@ -503,6 +538,148 @@ class _DayPlanDetailScreenState extends State<DayPlanDetailScreen> {
                   ],
                 ],
 
+                // Photos Section
+                const SizedBox(height: 16),
+                const Divider(),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.photo_library, size: 18, color: Colors.blue.shade700),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Souvenirs',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                            color: Colors.blue.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    TextButton.icon(
+                      onPressed: () => _addPhotoToStop(item),
+                      icon: const Icon(Icons.add_photo_alternate, size: 18),
+                      label: const Text('Ajouter'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                FutureBuilder<List<StopPhoto>>(
+                  future: _photoService.getPhotosByStopId(item.id!),
+                  builder: (context, snapshot) {
+                    if (snapshot.connectionState == ConnectionState.waiting) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    final photos = snapshot.data ?? [];
+                    if (photos.isEmpty) {
+                      return Container(
+                        padding: const EdgeInsets.all(24),
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.grey.shade200),
+                        ),
+                        child: Column(
+                          children: [
+                            Icon(Icons.photo_library_outlined, size: 48, color: Colors.grey.shade400),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Aucune photo pour le moment',
+                              style: TextStyle(color: Colors.grey.shade600, fontSize: 14),
+                            ),
+                          ],
+                        ),
+                      );
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(
+                          height: 100,
+                          child: ListView.builder(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: photos.length > 5 ? 5 : photos.length,
+                            itemBuilder: (context, idx) {
+                              final photo = photos[idx];
+                              return GestureDetector(
+                                onTap: () {
+                                  Navigator.pop(context);
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (context) => StopPhotosGalleryScreen(
+                                        dayPlanId: widget.dayPlanId,
+                                        stopId: item.id!,
+                                        stopName: item.name,
+                                      ),
+                                    ),
+                                  );
+                                },
+                                child: Container(
+                                  width: 100,
+                                  height: 100,
+                                  margin: const EdgeInsets.only(right: 8),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: Colors.grey.shade300),
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: kIsWeb
+                                        ? Image.network(
+                                            photo.photoPath,
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (context, error, stackTrace) {
+                                              return Container(
+                                                color: Colors.grey.shade200,
+                                                child: Icon(Icons.broken_image, color: Colors.grey.shade400),
+                                              );
+                                            },
+                                          )
+                                        : Image.file(
+                                            FileHelper.createFile(photo.photoPath)!,
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (context, error, stackTrace) {
+                                              return Container(
+                                                color: Colors.grey.shade200,
+                                                child: Icon(Icons.broken_image, color: Colors.grey.shade400),
+                                              );
+                                            },
+                                          ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                        if (photos.length > 5)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: TextButton(
+                              onPressed: () {
+                                Navigator.pop(context);
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (context) => StopPhotosGalleryScreen(
+                                      dayPlanId: widget.dayPlanId,
+                                      stopId: item.id!,
+                                      stopName: item.name,
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: Text('Voir toutes les photos (${photos.length})'),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+
                 // Location
                 const SizedBox(height: 16),
                 const Divider(),
@@ -576,6 +753,132 @@ class _DayPlanDetailScreenState extends State<DayPlanDetailScreen> {
         ],
       ),
     );
+  }
+
+  Future<void> _addPhotoToStop(ItineraryItem item) async {
+    if (item.id == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Impossible d\'ajouter une photo. Veuillez enregistrer le plan d\'abord.')),
+      );
+      return;
+    }
+
+    // Show source selection
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt),
+              title: const Text('Prendre une photo'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library),
+              title: const Text('Choisir depuis la galerie'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+            ListTile(
+              leading: const Icon(Icons.cancel),
+              title: const Text('Annuler'),
+              onTap: () => Navigator.pop(context),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (source == null) return;
+
+    try {
+      final XFile? pickedFile = await _imagePicker.pickImage(
+        source: source,
+        maxWidth: 1920,
+        maxHeight: 1920,
+        imageQuality: 85,
+      );
+
+      if (pickedFile != null) {
+        // Show loading
+        showDialog(
+          context: context,
+          barrierDismissible: false,
+          builder: (context) => const Center(child: CircularProgressIndicator()),
+        );
+
+        try {
+          // Save the image file
+          // On web, use the path directly; on mobile/desktop, use File
+          final imageFile = kIsWeb ? pickedFile.path : FileHelper.createFile(pickedFile.path)!;
+          final savedPath = await _photoService.saveImageFile(imageFile, item.id!);
+
+          // Create and save photo record
+          final photo = StopPhoto(
+            itineraryItemId: item.id!,
+            photoPath: savedPath,
+          );
+          await _photoService.insertPhoto(photo);
+
+          if (mounted) {
+            Navigator.pop(context); // Close loading
+            Navigator.pop(context); // Close stop info dialog
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Photo ajoutée avec succès'),
+                duration: Duration(seconds: 2),
+              ),
+            );
+            setState(() {}); // Refresh to show new photo
+          }
+        } catch (e) {
+          if (mounted) {
+            Navigator.pop(context); // Close loading
+            // Show more detailed error message
+            final errorMessage = e.toString().replaceAll('Exception: ', '');
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Erreur lors de l\'ajout de la photo: $errorMessage'),
+                duration: const Duration(seconds: 5),
+                action: SnackBarAction(
+                  label: 'Détails',
+                  onPressed: () {
+                    showDialog(
+                      context: context,
+                      builder: (context) => AlertDialog(
+                        title: const Text('Erreur détaillée'),
+                        content: SingleChildScrollView(
+                          child: Text(e.toString()),
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: const Text('Fermer'),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            );
+          }
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erreur: $e'),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    }
   }
 
   Widget _buildSocialChip(IconData icon, String label, String url) {
@@ -677,6 +980,20 @@ class _DayPlanDetailScreenState extends State<DayPlanDetailScreen> {
         ),
         actions: [
           IconButton(
+            icon: const Icon(Icons.photo_library),
+            tooltip: 'Galerie de souvenirs',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => StopPhotosGalleryScreen(
+                    dayPlanId: widget.dayPlanId,
+                  ),
+                ),
+              );
+            },
+          ),
+          IconButton(
             icon: Icon(_showListView ? Icons.map : Icons.list),
             onPressed: () {
               setState(() {
@@ -721,24 +1038,26 @@ class _DayPlanDetailScreenState extends State<DayPlanDetailScreen> {
     return Column(
       children: [
         Expanded(
-          child: FlutterMap(
-            mapController: _mapController,
-            options: MapOptions(
-              initialCenter: _itineraryItems.isNotEmpty
-                  ? LatLng(_itineraryItems.first.latitude, _itineraryItems.first.longitude)
-                  : const LatLng(48.8566, 2.3522),
-              initialZoom: 13.0,
-              interactionOptions: const InteractionOptions(
-                flags: InteractiveFlag.all,
-              ),
-            ),
+          child: Stack(
             children: [
+              FlutterMap(
+                mapController: _mapController,
+                options: MapOptions(
+                  initialCenter: _itineraryItems.isNotEmpty
+                      ? LatLng(_itineraryItems.first.latitude, _itineraryItems.first.longitude)
+                      : const LatLng(48.8566, 2.3522),
+                  initialZoom: 13.0,
+                  interactionOptions: const InteractionOptions(
+                    flags: InteractiveFlag.all,
+                  ),
+                ),
+                children: [
               TileLayer(
                 urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.example.travel_together',
                 maxZoom: 19,
               ),
-              // Route polylines
+              // Route polylines (visual)
               if (!_isLoadingRoutes && _routes.isNotEmpty)
                 PolylineLayer(
                   polylines: _routes.asMap().entries.map((entry) {
@@ -881,6 +1200,20 @@ class _DayPlanDetailScreenState extends State<DayPlanDetailScreen> {
                   );
                 }).toList(),
               ),
+                ],
+              ),
+              // Route details button overlay
+              if (!_isLoadingRoutes && _routes.isNotEmpty)
+                Positioned(
+                  top: 16,
+                  right: 16,
+                  child: FloatingActionButton(
+                    mini: true,
+                    onPressed: _showRouteDetails,
+                    tooltip: 'Détails de l\'itinéraire',
+                    child: const Icon(Icons.route),
+                  ),
+                ),
             ],
           ),
         ),
@@ -1122,6 +1455,379 @@ class _DayPlanDetailScreenState extends State<DayPlanDetailScreen> {
         );
       },
     );
+  }
+
+  /// Show route details dialog with travel times and distances
+  void _showRouteDetails() {
+    if (_routesInfo.isEmpty) return;
+
+    // Calculate total time and distance
+    Duration totalDuration = Duration.zero;
+    double totalDistance = 0.0;
+    for (final routeInfo in _routesInfo) {
+      totalDuration += routeInfo.duration;
+      totalDistance += routeInfo.distance;
+    }
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        child: DraggableScrollableSheet(
+          initialChildSize: 0.7,
+          minChildSize: 0.5,
+          maxChildSize: 0.95,
+          expand: false,
+          builder: (context, scrollController) {
+            return Column(
+              children: [
+                // Drag handle
+                Container(
+                  margin: const EdgeInsets.only(top: 12, bottom: 8),
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.grey[300],
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      Icon(Icons.route, color: Theme.of(context).primaryColor, size: 28),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Détails de l\'itinéraire',
+                              style: TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            Text(
+                              '${_routesInfo.length} segment${_routesInfo.length > 1 ? 's' : ''}',
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: Colors.grey[600],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView(
+                    controller: scrollController,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    children: [
+                      // Route segments
+                      ..._routesInfo.asMap().entries.map((entry) {
+                        final index = entry.key;
+                        final routeInfo = entry.value;
+                        
+                        // Determine start and end points
+                        String startLabel;
+                        String endLabel;
+                        ItineraryItem? endItem;
+                        
+                        if (_currentLocation != null) {
+                          if (index == 0) {
+                            startLabel = 'Position actuelle';
+                            endItem = _itineraryItems[0];
+                            endLabel = _itineraryItems[0].name;
+                          } else {
+                            final startItem = _itineraryItems[index - 1];
+                            endItem = _itineraryItems[index];
+                            startLabel = startItem.name;
+                            endLabel = endItem.name;
+                          }
+                        } else {
+                          if (index < _itineraryItems.length - 1) {
+                            final startItem = _itineraryItems[index];
+                            endItem = _itineraryItems[index + 1];
+                            startLabel = startItem.name;
+                            endLabel = endItem.name;
+                          } else {
+                            return const SizedBox.shrink();
+                          }
+                        }
+                        
+                        return _buildRouteSegmentCard(
+                          index: index,
+                          routeInfo: routeInfo,
+                          startLabel: startLabel,
+                          endLabel: endLabel,
+                          endItem: endItem,
+                        );
+                      }),
+                      
+                      const Divider(height: 32),
+                      
+                      // Total summary
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: Colors.blue.shade50,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Column(
+                          children: [
+                            Row(
+                              children: [
+                                Icon(Icons.timeline, color: Colors.blue.shade700, size: 24),
+                                const SizedBox(width: 12),
+                                Text(
+                                  'Total',
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.blue.shade700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceAround,
+                              children: [
+                                Column(
+                                  children: [
+                                    Icon(Icons.access_time, color: Colors.blue.shade700),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      _formatDuration(totalDuration),
+                                      style: TextStyle(
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.blue.shade700,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Temps total',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.blue.shade600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                Column(
+                                  children: [
+                                    Icon(Icons.straighten, color: Colors.blue.shade700),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      totalDistance >= 1000
+                                          ? '${(totalDistance / 1000).toStringAsFixed(1)} km'
+                                          : '${totalDistance.toStringAsFixed(0)} m',
+                                      style: TextStyle(
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.blue.shade700,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Distance totale',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.blue.shade600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRouteSegmentCard({
+    required int index,
+    required RouteInfo routeInfo,
+    required String startLabel,
+    required String endLabel,
+    ItineraryItem? endItem,
+  }) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.shade100,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '${index + 1}',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.blue.shade700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.place, size: 16, color: Colors.grey[600]),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              startLabel,
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Icon(Icons.arrow_downward, size: 16, color: Colors.grey[400]),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              endLabel,
+                              style: TextStyle(color: Colors.grey[700]),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const Divider(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                _buildInfoChip(
+                  icon: Icons.access_time,
+                  label: routeInfo.formattedDuration,
+                  color: Colors.orange,
+                ),
+                _buildInfoChip(
+                  icon: Icons.straighten,
+                  label: routeInfo.formattedDistance,
+                  color: Colors.green,
+                ),
+              ],
+            ),
+            // Show place location details if available
+            if (endItem != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.location_on, size: 16, color: Colors.grey[700]),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Coordonnées',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.grey[600],
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${endItem.latitude.toStringAsFixed(6)}, ${endItem.longitude.toStringAsFixed(6)}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.grey[700],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInfoChip({
+    required IconData icon,
+    required String label,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontWeight: FontWeight.bold,
+              fontSize: 14,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatDuration(Duration duration) {
+    if (duration.inHours > 0) {
+      final hours = duration.inHours;
+      final minutes = duration.inMinutes % 60;
+      if (minutes > 0) {
+        return '${hours}h ${minutes}min';
+      }
+      return '${hours}h';
+    }
+    return '${duration.inMinutes}min';
   }
 
   @override

@@ -4,6 +4,8 @@ import '../models/place.dart';
 import '../models/journal_entry.dart';
 import '../models/day_plan.dart';
 import '../models/itinerary_item.dart';
+import '../models/favorite_place.dart';
+import '../models/stop_photo.dart';
 import 'idatabase.dart';
 
 // Web-compatible database using SharedPreferences
@@ -241,6 +243,128 @@ class WebDatabase implements IDatabase {
     final prefs = await this.prefs;
     final itemsJson = items.map((i) => jsonEncode(i.toMap())).toList();
     await prefs.setStringList('itinerary_items', itemsJson);
+  }
+
+  // Favorite Places operations
+  @override
+  Future<List<FavoritePlace>> getAllFavoritePlaces() async {
+    final prefs = await this.prefs;
+    final favoritesJson = prefs.getStringList('favorite_places') ?? [];
+    final favorites = favoritesJson
+        .map((json) => FavoritePlace.fromMap(jsonDecode(json)))
+        .toList();
+    favorites.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return favorites;
+  }
+
+  @override
+  Future<int> insertFavoritePlace(FavoritePlace favorite) async {
+    final favorites = await getAllFavoritePlaces();
+    final newId = favorites.isEmpty ? 1 : (favorites.map((f) => f.id ?? 0).reduce((a, b) => a > b ? a : b) + 1);
+    final newFavorite = favorite.copyWith(id: newId);
+    favorites.add(newFavorite);
+    await _saveFavoritePlaces(favorites);
+    return newId;
+  }
+
+  @override
+  Future<int> deleteFavoritePlace(int id) async {
+    final favorites = await getAllFavoritePlaces();
+    favorites.removeWhere((f) => f.id == id);
+    await _saveFavoritePlaces(favorites);
+    return 1;
+  }
+
+  @override
+  Future<FavoritePlace?> getFavoritePlaceById(int id) async {
+    final favorites = await getAllFavoritePlaces();
+    try {
+      return favorites.firstWhere((f) => f.id == id);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  @override
+  Future<FavoritePlace?> getFavoritePlaceByLocation(double latitude, double longitude) async {
+    final favorites = await getAllFavoritePlaces();
+    // Find favorite within 50 meters (approximate)
+    try {
+      return favorites.firstWhere((f) =>
+          (f.latitude - latitude).abs() < 0.0005 &&
+          (f.longitude - longitude).abs() < 0.0005);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  Future<void> _saveFavoritePlaces(List<FavoritePlace> favorites) async {
+    final prefs = await this.prefs;
+    final favoritesJson = favorites.map((f) => jsonEncode(f.toMap())).toList();
+    await prefs.setStringList('favorite_places', favoritesJson);
+  }
+
+  // Stop Photos operations
+  @override
+  Future<List<StopPhoto>> getStopPhotosByItineraryItemId(int itineraryItemId) async {
+    final prefs = await this.prefs;
+    final photosJson = prefs.getStringList('stop_photos') ?? [];
+    final photos = photosJson
+        .map((json) => StopPhoto.fromMap(jsonDecode(json)))
+        .where((photo) => photo.itineraryItemId == itineraryItemId)
+        .toList();
+    photos.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return photos;
+  }
+
+  @override
+  Future<int> insertStopPhoto(StopPhoto photo) async {
+    final photos = await _getAllStopPhotos();
+    final newId = photos.isEmpty ? 1 : (photos.map((p) => p.id ?? 0).reduce((a, b) => a > b ? a : b) + 1);
+    final newPhoto = photo.copyWith(id: newId);
+    photos.add(newPhoto);
+    await _saveStopPhotos(photos);
+    return newId;
+  }
+
+  @override
+  Future<int> deleteStopPhoto(int id) async {
+    final photos = await _getAllStopPhotos();
+    photos.removeWhere((p) => p.id == id);
+    await _saveStopPhotos(photos);
+    return 1;
+  }
+
+  @override
+  Future<int> deleteStopPhotosByItineraryItemId(int itineraryItemId) async {
+    final photos = await _getAllStopPhotos();
+    photos.removeWhere((p) => p.itineraryItemId == itineraryItemId);
+    await _saveStopPhotos(photos);
+    return 1;
+  }
+
+  @override
+  Future<StopPhoto?> getStopPhotoById(int id) async {
+    final photos = await _getAllStopPhotos();
+    try {
+      return photos.firstWhere((p) => p.id == id);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  Future<List<StopPhoto>> _getAllStopPhotos() async {
+    final prefs = await this.prefs;
+    final photosJson = prefs.getStringList('stop_photos') ?? [];
+    return photosJson
+        .map((json) => StopPhoto.fromMap(jsonDecode(json)))
+        .toList();
+  }
+
+  Future<void> _saveStopPhotos(List<StopPhoto> photos) async {
+    final prefs = await this.prefs;
+    final photosJson = photos.map((p) => jsonEncode(p.toMap())).toList();
+    await prefs.setStringList('stop_photos', photosJson);
   }
 }
 
